@@ -2,11 +2,14 @@
 # Highball 中文汉化补丁（简体中文 & 繁體中文）一键安装脚本
 set -e
 
-APP_PATH="/Applications/Highball.app"
+SUPPORTED_VERSION="0.10.10"
+APP_PATH="${HIGHBALL_APP_PATH:-/Applications/Highball.app}"
 MACOS_DIR="$APP_PATH/Contents/MacOS"
 RES_DIR="$APP_PATH/Contents/Resources"
+INFO_PLIST="$APP_PATH/Contents/Info.plist"
 TARGET_BIN="$MACOS_DIR/Highball"
 BACKUP_BIN="$MACOS_DIR/Highball.orig"
+BACKUP_VERSION_FILE="$MACOS_DIR/Highball.orig.version"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ENTITLEMENTS="$SCRIPT_DIR/entitlements.plist"
 BUNDLE_ID="app.highball.Highball"
@@ -27,6 +30,31 @@ for arg in "$@"; do
             ;;
     esac
 done
+
+# 1. 检查应用是否存在（在任何交互或修改操作之前）
+if [ ! -d "$APP_PATH" ]; then
+    echo "[错误 / Error] 未找到 $APP_PATH，请先安装原版应用。"
+    echo "               $APP_PATH not found. Please install Highball first."
+    exit 1
+fi
+
+# 2. 严格版本检查：本仓预编译二进制补丁仅支持 Highball v0.10.10
+INSTALLED_VERSION="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$INFO_PLIST" 2>/dev/null || true)"
+if [ -z "$INSTALLED_VERSION" ] || [ "$INSTALLED_VERSION" != "$SUPPORTED_VERSION" ]; then
+    echo ""
+    echo "[错误 / Error] 检测到 Highball 版本为 ${INSTALLED_VERSION:-unknown}，本补丁仅支持 v${SUPPORTED_VERSION}！"
+    echo "  - 切勿在新版 Highball 上安装此预编译二进制补丁，否则会将新版二进制降级覆盖为旧版导致异常。"
+    echo "  - 上游新版 Highball 已原生内置简体中文（zh-Hans），简体中文用户请直接使用官方原版。"
+    echo "  - 繁體中文（zh-Hant）补齐工作正在进行中，敬请关注仓库更新。"
+    echo ""
+    echo "[Error] Detected Highball version '${INSTALLED_VERSION:-unknown}'. This binary patch supports v${SUPPORTED_VERSION} ONLY."
+    echo "  - Do NOT install this patch on newer Highball versions; it would downgrade and overwrite the newer binary."
+    echo "  - Newer upstream Highball releases ship native Simplified Chinese (zh-Hans) — Simplified Chinese users should use the upstream app directly."
+    echo "  - Traditional Chinese (zh-Hant) alignment is in progress."
+    echo ""
+    exit 1
+fi
+echo "-> 已确认 Highball 版本: v${INSTALLED_VERSION}"
 
 # 若未通过参数指定，则提示选择
 if [ -z "$LANG_CHOICE" ]; then
@@ -63,31 +91,44 @@ fi
 
 echo "-> 已选择语言版本: $LANG_LABEL"
 
-# 1. 检查应用是否存在
-if [ ! -d "$APP_PATH" ]; then
-    echo "[错误] 未在 /Applications 中找到 Highball.app，请先安装原版应用。"
-    exit 1
-fi
-
-# 2. 检查补丁文件是否存在
+# 3. 检查补丁文件是否存在
 if [ ! -f "$PATCH_BIN" ]; then
-    echo "[错误] 未找到汉化二进制文件: $PATCH_BIN"
+    echo "[错误 / Error] 未找到汉化二进制文件: $PATCH_BIN"
     exit 1
 fi
 
-# 3. 关闭正在运行的 Highball
-if pgrep -x "Highball" > /dev/null; then
+# 4. 校验并处理原始可执行文件备份（记录版本号，拒绝沿用陈旧或无版本标记的备份）
+if [ -f "$BACKUP_BIN" ]; then
+    BACKUP_VERSION=""
+    if [ -f "$BACKUP_VERSION_FILE" ]; then
+        BACKUP_VERSION="$(tr -d '[:space:]' < "$BACKUP_VERSION_FILE" 2>/dev/null || true)"
+    fi
+    if [ -z "$BACKUP_VERSION" ] || [ "$BACKUP_VERSION" != "$INSTALLED_VERSION" ]; then
+        echo ""
+        echo "[错误 / Error] 检测到陈旧或未记录版本号的备份文件: $BACKUP_BIN (备份版本: ${BACKUP_VERSION:-unknown}，当前版本: ${INSTALLED_VERSION})。"
+        echo "  - 为防止沿用过期备份导致还原或覆盖出错，已中止安装。"
+        echo "  - 请先确认原版应用完整性，清理旧的 Highball.orig 备份（或重新安装官方 v${SUPPORTED_VERSION}）后再重试。"
+        echo ""
+        echo "[Error] Found a stale or unversioned backup: $BACKUP_BIN (backup version: ${BACKUP_VERSION:-unknown}, current app: ${INSTALLED_VERSION})."
+        echo "  - Refusing to reuse an unverified/mismatched backup. Please remove the stale backup or reinstall official Highball v${SUPPORTED_VERSION} first."
+        echo ""
+        exit 1
+    fi
+    echo "-> 检测到与当前版本 (v${INSTALLED_VERSION}) 匹配的备份 Highball.orig，跳过备份。"
+fi
+
+# 5. 关闭正在运行的 Highball（仅在全部前置安全检查通过后执行）
+if [ "$APP_PATH" = "/Applications/Highball.app" ] && pgrep -x "Highball" > /dev/null; then
     echo "-> 正在关闭运行中的 Highball..."
     killall "Highball" || true
     sleep 1
 fi
 
-# 4. 备份原始可执行文件（仅在首次安装时备份）
+# 6. 若尚无备份，则备份原始可执行文件并记录对应版本号
 if [ ! -f "$BACKUP_BIN" ]; then
-    echo "-> 正在备份原版二进制文件至 Highball.orig..."
+    echo "-> 正在备份原版二进制文件至 Highball.orig (记录版本 v${INSTALLED_VERSION})..."
     cp -p "$TARGET_BIN" "$BACKUP_BIN"
-else
-    echo "-> 检测到已存在原版备份 Highball.orig，跳过备份。"
+    printf '%s\n' "$INSTALLED_VERSION" > "$BACKUP_VERSION_FILE"
 fi
 
 # 5. 创建语言资源目录以启用 macOS 原生中文菜单栏
